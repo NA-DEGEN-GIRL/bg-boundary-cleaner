@@ -1,0 +1,34 @@
+[project]
+name = "boundary-cleaner"
+version = "0.1.0"
+description = "Personal Windows tool for transparent-background cleanup with AI and color-key removal."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "numpy>=2.2,<3",
+    "opencv-python-headless>=4.10,<5",
+    "Pillow>=11,<13",
+    "PySide6>=6.8,<7",
+    "rembg[cpu]>=2.0.75,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pyinstaller>=6.13,<7",
+    "pytest>=8.3,<9",
+]
+
+[project.scripts]
+boundary-cleaner = "boundary_cleaner.app:main"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/boundary_cleaner"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
