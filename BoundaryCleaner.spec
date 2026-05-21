@@ -3,7 +3,7 @@
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
 
-datas = []
+datas = [("assets/app_icon.ico", "assets")]
 binaries = []
 hiddenimports = [
     "PySide6.QtCore",
@@ -64,4 +64,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon="assets/app_icon.ico",
 )

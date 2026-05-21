@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import QPointF, QRect, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QIcon, QMouseEvent, QPainter, QPen, QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -48,6 +48,7 @@ from boundary_cleaner.qt_images import pil_to_qimage
 
 class ImageCanvas(QWidget):
     colorPicked = Signal(object)
+    panDragged = Signal(int, int)
     zoomChangedByWheel = Signal(int)
 
     def __init__(self, placeholder: str, parent: QWidget | None = None) -> None:
@@ -56,6 +57,8 @@ class ImageCanvas(QWidget):
         self._zoom = 1.0
         self._background = "checker"
         self._pick_mode = False
+        self._panning = False
+        self._pan_last = QPointF()
         self._placeholder = placeholder
         self._padding = 12
         self.setMinimumSize(QSize(360, 260))
@@ -63,6 +66,7 @@ class ImageCanvas(QWidget):
 
     def set_image(self, image) -> None:
         self._image = image.copy() if image is not None else None
+        self._set_idle_cursor()
         self._update_size()
         self.update()
 
@@ -77,7 +81,7 @@ class ImageCanvas(QWidget):
 
     def set_pick_mode(self, enabled: bool) -> None:
         self._pick_mode = enabled
-        self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self._set_idle_cursor()
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -101,15 +105,37 @@ class ImageCanvas(QWidget):
             painter.drawRect(target.adjusted(1, 1, -2, -2))
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if not self._pick_mode or self._image is None or self._image.isNull():
+        if self._image is None or self._image.isNull():
             return
-        image_point = self._map_to_image(event.position())
-        if image_point is None:
+        if self._pick_mode:
+            image_point = self._map_to_image(event.position())
+            if image_point is None:
+                return
+            x, y = image_point
+            color = QColor(self._image.pixel(x, y))
+            self.set_pick_mode(False)
+            self.colorPicked.emit((color.red(), color.green(), color.blue()))
             return
-        x, y = image_point
-        color = QColor(self._image.pixel(x, y))
-        self.set_pick_mode(False)
-        self.colorPicked.emit((color.red(), color.green(), color.blue()))
+
+        if event.button() == Qt.MouseButton.LeftButton and self._target_rect().contains(event.position().toPoint()):
+            self._panning = True
+            self._pan_last = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self._panning:
+            return
+        delta = event.position() - self._pan_last
+        self._pan_last = event.position()
+        self.panDragged.emit(int(round(delta.x())), int(round(delta.y())))
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._panning and event.button() == Qt.MouseButton.LeftButton:
+            self._panning = False
+            self._set_idle_cursor()
+            event.accept()
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
         if (
@@ -127,6 +153,14 @@ class ImageCanvas(QWidget):
             event.accept()
             return
         super().wheelEvent(event)
+
+    def _set_idle_cursor(self) -> None:
+        if self._pick_mode:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif self._image is not None and not self._image.isNull():
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def _target_rect(self) -> QRect:
         if self._image is None or self._image.isNull():
@@ -188,6 +222,7 @@ class PreviewPanel(QWidget):
         self.scroll.setWidgetResizable(False)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.canvas.panDragged.connect(self.pan_by)
 
         layout.addWidget(label)
         layout.addWidget(self.scroll, 1)
@@ -201,6 +236,10 @@ class PreviewPanel(QWidget):
     def set_background(self, background: str) -> None:
         self.canvas.set_background(background)
 
+    def pan_by(self, dx: int, dy: int) -> None:
+        self.scroll.horizontalScrollBar().setValue(self.scroll.horizontalScrollBar().value() - dx)
+        self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().value() - dy)
+
 
 class LabeledSlider(QWidget):
     valueChanged = Signal(int)
@@ -212,6 +251,7 @@ class LabeledSlider(QWidget):
         maximum: int,
         value: int,
         suffix: str = "",
+        tooltip: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -223,6 +263,9 @@ class LabeledSlider(QWidget):
         self.slider.setRange(minimum, maximum)
         self.slider.setValue(value)
         self.slider.valueChanged.connect(self._on_value_changed)
+        if tooltip:
+            for widget in (self, self.label, self.value_label, self.slider):
+                widget.setToolTip(tooltip)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
@@ -271,6 +314,14 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Boundary Cleaner")
+        app_instance = QApplication.instance()
+        app_icon = app_instance.windowIcon() if app_instance is not None else QIcon()
+        if app_icon.isNull():
+            icon_path = _resource_path("assets/app_icon.ico")
+            if icon_path.exists():
+                app_icon = QIcon(str(icon_path))
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
         self.resize(1280, 820)
         self.setAcceptDrops(True)
 
@@ -610,12 +661,46 @@ class MainWindow(QMainWindow):
         controls_layout.addWidget(color_box)
 
         edge_box = QGroupBox("경계 보정")
+        edge_box.setToolTip("각 항목에 마우스를 올리면 경계 보정 효과를 볼 수 있습니다.")
         edge_layout = QVBoxLayout(edge_box)
-        self.threshold_slider = LabeledSlider("Threshold", 0, 254, 8)
-        self.feather_slider = LabeledSlider("Feather", 0, 30, 2, " px")
-        self.expand_slider = LabeledSlider("Expand", -20, 20, 0, " px")
-        self.cleanup_slider = LabeledSlider("Cleanup", 0, 8, 1)
-        self.spill_slider = LabeledSlider("Spill", 0, 100, 25, "%")
+        self.threshold_slider = LabeledSlider(
+            "Threshold",
+            0,
+            254,
+            8,
+            tooltip="약하게 남은 반투명 배경을 잘라냅니다. 값이 높을수록 흐린 잔여 배경이 더 투명해지지만, 얇은 피사체 가장자리도 같이 사라질 수 있습니다.",
+        )
+        self.feather_slider = LabeledSlider(
+            "Feather",
+            0,
+            30,
+            2,
+            " px",
+            tooltip="마스크 경계를 부드럽게 흐립니다. 거친 계단 현상을 줄이는 데 좋지만, 너무 높이면 피사체 윤곽이 흐릿해집니다.",
+        )
+        self.expand_slider = LabeledSlider(
+            "Expand",
+            -20,
+            20,
+            0,
+            " px",
+            tooltip="마스크를 키우거나 줄입니다. 양수는 피사체 영역을 바깥으로 넓히고, 음수는 배경 테두리를 줄이기 위해 안쪽으로 깎습니다.",
+        )
+        self.cleanup_slider = LabeledSlider(
+            "Cleanup",
+            0,
+            8,
+            1,
+            tooltip="작은 구멍, 점 노이즈, 울퉁불퉁한 마스크를 정리합니다. 높이면 매끈해지지만 작은 디테일이 줄어들 수 있습니다.",
+        )
+        self.spill_slider = LabeledSlider(
+            "Spill",
+            0,
+            100,
+            25,
+            "%",
+            tooltip="배경색이 피사체 가장자리에 묻은 색 번짐을 줄입니다. 흰 배경의 흰 테두리나 초록 배경의 색 번짐을 줄일 때 사용합니다.",
+        )
         for slider in (
             self.threshold_slider,
             self.feather_slider,
@@ -772,9 +857,31 @@ def _apply_style(app: QApplication) -> None:
     )
 
 
+def _resource_path(relative_path: str) -> Path:
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        return Path(bundle_root) / relative_path
+    return Path(__file__).resolve().parents[2] / relative_path
+
+
+def _set_windows_app_id() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BoundaryCleaner.App")
+    except Exception:
+        pass
+
+
 def main() -> int:
     configure_model_home()
+    _set_windows_app_id()
     app = QApplication(sys.argv)
+    icon_path = _resource_path("assets/app_icon.ico")
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
     _apply_style(app)
     window = MainWindow()
     window.show()
