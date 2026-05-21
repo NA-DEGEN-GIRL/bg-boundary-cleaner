@@ -8,7 +8,18 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import QPointF, QRect, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QIcon, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QIcon,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -36,14 +47,21 @@ from boundary_cleaner.processing import (
     ColorRemovalSettings,
     EdgeSettings,
     apply_mask_to_image,
+    color_mask_from_distance,
     compute_color_mask,
+    compute_color_distance,
     image_hash,
     is_supported_image,
+    resized_image_for_preview,
+    resize_mask,
     sample_corner_color,
     save_rgba_png,
     suggest_output_path,
 )
 from boundary_cleaner.qt_images import pil_to_qimage
+
+
+PREVIEW_MAX_DIMENSION = 1800
 
 
 class ImageCanvas(QWidget):
@@ -61,11 +79,12 @@ class ImageCanvas(QWidget):
         self._pan_last = QPointF()
         self._placeholder = placeholder
         self._padding = 12
+        self._checker_brush = self._build_checker_brush()
         self.setMinimumSize(QSize(360, 260))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_image(self, image) -> None:
-        self._image = image.copy() if image is not None else None
+        self._image = image
         self._set_idle_cursor()
         self._update_size()
         self.update()
@@ -189,13 +208,16 @@ class ImageCanvas(QWidget):
         elif self._background == "green":
             painter.fillRect(rect, QColor("#18a058"))
         else:
-            size = 14
-            light = QColor("#ffffff")
-            dark = QColor("#d9dee7")
-            for y in range(rect.top(), rect.bottom() + 1, size):
-                for x in range(rect.left(), rect.right() + 1, size):
-                    color = light if ((x // size) + (y // size)) % 2 == 0 else dark
-                    painter.fillRect(QRect(x, y, size, size), color)
+            painter.fillRect(rect, self._checker_brush)
+
+    def _build_checker_brush(self) -> QBrush:
+        tile = QPixmap(28, 28)
+        tile.fill(QColor("#ffffff"))
+        painter = QPainter(tile)
+        painter.fillRect(14, 0, 14, 14, QColor("#d9dee7"))
+        painter.fillRect(0, 14, 14, 14, QColor("#d9dee7"))
+        painter.end()
+        return QBrush(tile)
 
     def _update_size(self) -> None:
         if self._image is None or self._image.isNull():
@@ -327,16 +349,20 @@ class MainWindow(QMainWindow):
 
         self.current_path: Path | None = None
         self.current_image: Image.Image | None = None
+        self.preview_image: Image.Image | None = None
+        self.preview_scale = 1.0
         self.current_hash: str | None = None
         self.base_mask: np.ndarray | None = None
+        self.preview_base_mask: np.ndarray | None = None
         self.result_image: Image.Image | None = None
         self.selected_color = (255, 255, 255)
         self.mask_cache: dict[tuple[str, str], np.ndarray] = {}
+        self.color_distance_cache: dict[tuple[str, tuple[int, int, int], str], np.ndarray] = {}
         self.worker: AiMaskWorker | None = None
 
         self.setting_timer = QTimer(self)
         self.setting_timer.setSingleShot(True)
-        self.setting_timer.setInterval(80)
+        self.setting_timer.setInterval(110)
         self.setting_timer.timeout.connect(self.apply_current_settings)
 
         self._build_ui()
@@ -373,11 +399,14 @@ class MainWindow(QMainWindow):
 
         self.current_path = path
         self.current_image = image
+        self.preview_image, self.preview_scale = resized_image_for_preview(image, PREVIEW_MAX_DIMENSION)
         self.current_hash = image_hash(image)
         self.base_mask = None
+        self.preview_base_mask = None
         self.result_image = None
+        self.color_distance_cache.clear()
         self.selected_color = sample_corner_color(image)
-        self.original_panel.set_image(pil_to_qimage(image))
+        self.original_panel.set_image(pil_to_qimage(self.preview_image))
         self.result_panel.set_image(None)
         self.update_color_swatch()
         self.save_button.setEnabled(False)
@@ -398,7 +427,7 @@ class MainWindow(QMainWindow):
             self.process_ai_mode()
 
     def save_result(self) -> None:
-        if self.result_image is None:
+        if self.current_image is None or self.result_image is None:
             self.statusBar().showMessage("저장할 결과가 없습니다")
             return
         default_path = suggest_output_path(self.current_path) if self.current_path else Path("transparent.png")
@@ -411,16 +440,23 @@ class MainWindow(QMainWindow):
         if not filename:
             return
         try:
-            saved = save_rgba_png(self.result_image, filename)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            self.statusBar().showMessage("원본 해상도로 렌더링 중...")
+            QApplication.processEvents()
+            full_result = self.render_full_result()
+            saved = save_rgba_png(full_result, filename)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "저장 실패", f"PNG를 저장할 수 없습니다.\n{_redact_error(exc)}")
             return
+        finally:
+            QApplication.restoreOverrideCursor()
         self.statusBar().showMessage(f"저장 완료: {saved.name}")
 
     def choose_color(self) -> None:
         color = QColorDialog.getColor(QColor(*self.selected_color), self, "배경 색 선택")
         if color.isValid():
             self.selected_color = (color.red(), color.green(), color.blue())
+            self.color_distance_cache.clear()
             self.update_color_swatch()
             self.mode_combo.setCurrentIndex(1)
             self.schedule_settings_apply()
@@ -435,12 +471,14 @@ class MainWindow(QMainWindow):
 
     def on_color_picked(self, rgb: object) -> None:
         self.selected_color = tuple(int(v) for v in rgb)  # type: ignore[arg-type]
+        self.color_distance_cache.clear()
         self.update_color_swatch()
         self.schedule_settings_apply()
         self.statusBar().showMessage(f"선택 색상: RGB {self.selected_color[0]}, {self.selected_color[1]}, {self.selected_color[2]}")
 
     def on_mode_changed(self) -> None:
         self.base_mask = None
+        self.preview_base_mask = None
         self.result_image = None
         self.result_panel.set_image(None)
         self.save_button.setEnabled(False)
@@ -452,6 +490,7 @@ class MainWindow(QMainWindow):
 
     def on_model_changed(self) -> None:
         self.base_mask = None
+        self.preview_base_mask = None
         self.result_image = None
         self.result_panel.set_image(None)
         self.save_button.setEnabled(False)
@@ -459,6 +498,7 @@ class MainWindow(QMainWindow):
             key = self.current_cache_key()
             if key in self.mask_cache:
                 self.base_mask = self.mask_cache[key]
+                self.preview_base_mask = self.mask_for_preview(self.base_mask)
                 self.apply_current_settings()
                 self.statusBar().showMessage("캐시된 AI 마스크 적용")
             else:
@@ -478,9 +518,11 @@ class MainWindow(QMainWindow):
             self.apply_mask_preview()
 
     def process_color_mode(self) -> None:
-        if self.current_image is None:
+        if self.preview_image is None or self.current_hash is None:
             return
-        self.base_mask = compute_color_mask(self.current_image, self.selected_color, self.color_settings())
+        distance = self.preview_color_distance()
+        self.preview_base_mask = color_mask_from_distance(distance, self.color_settings())
+        self.base_mask = None
         self.apply_mask_preview(spill_background=self.selected_color)
         self.statusBar().showMessage("단색 배경 제거 미리보기 완료")
 
@@ -490,6 +532,7 @@ class MainWindow(QMainWindow):
         key = self.current_cache_key()
         if key in self.mask_cache:
             self.base_mask = self.mask_cache[key]
+            self.preview_base_mask = self.mask_for_preview(self.base_mask)
             self.apply_mask_preview()
             self.statusBar().showMessage("캐시된 AI 마스크 적용")
             return
@@ -512,6 +555,7 @@ class MainWindow(QMainWindow):
         typed_mask = np.asarray(mask, dtype=np.uint8)
         self.mask_cache[self.current_cache_key()] = typed_mask
         self.base_mask = typed_mask
+        self.preview_base_mask = self.mask_for_preview(typed_mask)
         self.apply_mask_preview()
         self.statusBar().showMessage("AI 배경 제거 미리보기 완료")
 
@@ -528,16 +572,53 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("AI 처리 실패")
 
     def apply_mask_preview(self, spill_background: tuple[int, int, int] | None = None) -> None:
-        if self.current_image is None or self.base_mask is None:
+        if self.preview_image is None:
+            return
+        preview_mask = self.preview_base_mask
+        if preview_mask is None and self.base_mask is not None:
+            preview_mask = self.mask_for_preview(self.base_mask)
+            self.preview_base_mask = preview_mask
+        if preview_mask is None:
             return
         self.result_image = apply_mask_to_image(
-            self.current_image,
-            self.base_mask,
+            self.preview_image,
+            preview_mask,
             self.edge_settings(),
             spill_background=spill_background,
         )
         self.result_panel.set_image(pil_to_qimage(self.result_image))
         self.save_button.setEnabled(True)
+
+    def render_full_result(self) -> Image.Image:
+        if self.current_image is None:
+            raise RuntimeError("No image is loaded.")
+        if self.is_color_mode():
+            full_mask = compute_color_mask(self.current_image, self.selected_color, self.color_settings())
+            spill_background = self.selected_color
+        else:
+            if self.base_mask is None:
+                raise RuntimeError("No AI mask is available.")
+            full_mask = self.base_mask
+            spill_background = None
+        return apply_mask_to_image(
+            self.current_image,
+            full_mask,
+            self.edge_settings(),
+            spill_background=spill_background,
+        )
+
+    def preview_color_distance(self) -> np.ndarray:
+        if self.preview_image is None or self.current_hash is None:
+            raise RuntimeError("No preview image is loaded.")
+        key = (self.current_hash, self.selected_color, "preview")
+        if key not in self.color_distance_cache:
+            self.color_distance_cache[key] = compute_color_distance(self.preview_image, self.selected_color)
+        return self.color_distance_cache[key]
+
+    def mask_for_preview(self, mask: np.ndarray) -> np.ndarray:
+        if self.preview_image is None:
+            return mask.copy()
+        return resize_mask(mask, self.preview_image.size)
 
     def current_cache_key(self) -> tuple[str, str]:
         return (self.current_hash or "", self.model_combo.currentText())

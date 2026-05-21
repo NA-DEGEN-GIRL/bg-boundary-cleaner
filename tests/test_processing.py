@@ -8,7 +8,11 @@ from boundary_cleaner.processing import (
     EdgeSettings,
     apply_edge_settings,
     apply_mask_to_image,
+    color_mask_from_distance,
     compute_color_mask,
+    compute_color_distance,
+    resized_image_for_preview,
+    resize_mask,
     save_rgba_png,
     suggest_output_path,
 )
@@ -37,6 +41,19 @@ def test_softness_creates_partial_alpha_near_tolerance() -> None:
     assert mask[0, 0] == 0
     assert 0 < mask[0, 1] < 255
     assert mask[0, 2] == 255
+
+
+def test_color_distance_can_be_reused_for_mask_settings() -> None:
+    image = Image.new("RGB", (3, 1))
+    image.putpixel((0, 0), (255, 255, 255))
+    image.putpixel((1, 0), (245, 245, 245))
+    image.putpixel((2, 0), (20, 20, 20))
+
+    distance = compute_color_distance(image, (255, 255, 255))
+    direct = compute_color_mask(image, (255, 255, 255), ColorRemovalSettings(tolerance=1, softness=30))
+    reused = color_mask_from_distance(distance, ColorRemovalSettings(tolerance=1, softness=30))
+
+    assert np.array_equal(direct, reused)
 
 
 def test_expand_and_contract_change_foreground_area() -> None:
@@ -77,3 +94,14 @@ def test_apply_mask_multiplies_existing_alpha() -> None:
 
     assert result.getpixel((0, 0))[3] == 128
     assert result.getpixel((1, 0))[3] == 0
+
+
+def test_preview_image_and_mask_resize_keep_shape() -> None:
+    image = Image.new("RGBA", (4000, 2000), (10, 20, 30, 255))
+    preview, scale = resized_image_for_preview(image, 1000)
+    mask = np.ones((2000, 4000), dtype=np.uint8) * 255
+    preview_mask = resize_mask(mask, preview.size)
+
+    assert preview.size == (1000, 500)
+    assert scale == 0.25
+    assert preview_mask.shape == (500, 1000)

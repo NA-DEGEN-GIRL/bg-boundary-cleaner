@@ -47,13 +47,23 @@ def compute_color_mask(
     settings: ColorRemovalSettings,
 ) -> np.ndarray:
     """Return foreground alpha, where selected color becomes transparent."""
+    distance = compute_color_distance(image, selected_rgb)
+    return color_mask_from_distance(distance, settings)
+
+
+def compute_color_distance(
+    image: Image.Image,
+    selected_rgb: tuple[int, int, int],
+) -> np.ndarray:
     rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
 
     sample = np.array([[selected_rgb]], dtype=np.uint8)
     selected_lab = cv2.cvtColor(sample, cv2.COLOR_RGB2LAB).astype(np.float32)[0, 0]
-    distance = np.linalg.norm(lab - selected_lab, axis=2)
+    return np.linalg.norm(lab - selected_lab, axis=2)
 
+
+def color_mask_from_distance(distance: np.ndarray, settings: ColorRemovalSettings) -> np.ndarray:
     tolerance = float(max(0, settings.tolerance))
     softness = float(max(0, settings.softness))
     if softness == 0:
@@ -161,12 +171,30 @@ def reduce_edge_spill(
     if not np.any(edge):
         return rgb
 
-    bg = np.array(background, dtype=np.float32).reshape(1, 1, 3)
-    factor = ((1.0 - alpha_norm) * (float(strength) / 100.0) * 0.85)[..., None]
-    corrected = rgb.astype(np.float32) + (rgb.astype(np.float32) - bg) * factor
     output = rgb.copy()
-    output[edge] = np.clip(corrected[edge], 0, 255).astype(np.uint8)
+    bg = np.array(background, dtype=np.float32)
+    rgb_edge = rgb[edge].astype(np.float32)
+    factor = ((1.0 - alpha_norm[edge]) * (float(strength) / 100.0) * 0.85)[:, None]
+    corrected = rgb_edge + (rgb_edge - bg) * factor
+    output[edge] = np.clip(corrected, 0, 255).astype(np.uint8)
     return output
+
+
+def resized_image_for_preview(image: Image.Image, max_dimension: int) -> tuple[Image.Image, float]:
+    width, height = image.size
+    largest = max(width, height)
+    if largest <= max_dimension:
+        return image.copy(), 1.0
+    scale = max_dimension / float(largest)
+    size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+    return image.resize(size, Image.Resampling.LANCZOS), scale
+
+
+def resize_mask(mask: np.ndarray, size: tuple[int, int], interpolation: int = cv2.INTER_AREA) -> np.ndarray:
+    width, height = size
+    if mask.shape == (height, width):
+        return mask.copy()
+    return cv2.resize(mask, (width, height), interpolation=interpolation).astype(np.uint8)
 
 
 def sample_corner_color(image: Image.Image) -> tuple[int, int, int]:
