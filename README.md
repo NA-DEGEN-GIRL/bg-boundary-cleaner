@@ -124,6 +124,8 @@ uv run --no-sync pytest
 
 ## EXE 빌드
 
+단일 파일 EXE:
+
 ```powershell
 .\scripts\build.ps1
 ```
@@ -135,6 +137,20 @@ dist\BoundaryCleaner.exe
 ```
 
 빌드 스크립트는 PyInstaller를 사용해 `--onefile --windowed` 형태의 단일 실행 파일을 만듭니다. AI 모델 파일은 EXE에 포함하지 않습니다. 모델까지 포함하면 실행 파일이 매우 커지고 모델 교체가 불편해지기 때문에, 첫 AI 사용 시 로컬 캐시로 내려받는 방식을 사용합니다.
+
+빠른 실행용 폴더 빌드:
+
+```powershell
+.\scripts\build-fast.ps1
+```
+
+빌드 결과:
+
+```powershell
+dist\BoundaryCleanerFolder\BoundaryCleaner.exe
+```
+
+`--onefile` 빌드는 실행할 때 내부 파일을 임시 폴더에 풀어야 하므로 첫 로딩이 느릴 수 있습니다. 자주 쓸 때는 폴더 빌드가 더 빠르게 뜹니다. 폴더 전체를 같이 보관해야 하지만, 압축 해제 단계가 없어 체감 실행 속도는 더 좋습니다.
 
 ## 보안 및 개인정보
 
@@ -158,6 +174,7 @@ tests/
   test_processing.py
 scripts/
   build.ps1
+  build-fast.ps1
   make_icon.py
 assets/
   app_icon.ico

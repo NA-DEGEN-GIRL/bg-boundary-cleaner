@@ -5,8 +5,6 @@ import re
 import sys
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
 from PySide6.QtCore import QPointF, QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
@@ -42,26 +40,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from boundary_cleaner.ai import AI_MODELS, configure_model_home, infer_ai_mask
-from boundary_cleaner.processing import (
-    ColorRemovalSettings,
-    EdgeSettings,
-    apply_mask_to_image,
-    color_mask_from_distance,
-    compute_color_mask,
-    compute_color_distance,
-    image_hash,
-    is_supported_image,
-    resized_image_for_preview,
-    resize_mask,
-    sample_corner_color,
-    save_rgba_png,
-    suggest_output_path,
-)
 from boundary_cleaner.qt_images import pil_to_qimage
 
 
+AI_MODELS = ("silueta", "u2net", "isnet-general-use", "isnet-anime")
 PREVIEW_MAX_DIMENSION = 1800
+SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
 
 class ImageCanvas(QWidget):
@@ -317,13 +301,15 @@ class AiMaskWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, image: Image.Image, model_name: str, parent: QWidget | None = None) -> None:
+    def __init__(self, image, model_name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._image = image.copy()
         self._model_name = model_name
 
     def run(self) -> None:
         try:
+            from boundary_cleaner.ai import configure_model_home, infer_ai_mask
+
             configure_model_home()
             self.progress.emit(f"{self._model_name} 모델 준비 중...")
             mask = infer_ai_mask(self._image, self._model_name)
@@ -348,16 +334,16 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self.current_path: Path | None = None
-        self.current_image: Image.Image | None = None
-        self.preview_image: Image.Image | None = None
+        self.current_image = None
+        self.preview_image = None
         self.preview_scale = 1.0
         self.current_hash: str | None = None
-        self.base_mask: np.ndarray | None = None
-        self.preview_base_mask: np.ndarray | None = None
-        self.result_image: Image.Image | None = None
+        self.base_mask = None
+        self.preview_base_mask = None
+        self.result_image = None
         self.selected_color = (255, 255, 255)
-        self.mask_cache: dict[tuple[str, str], np.ndarray] = {}
-        self.color_distance_cache: dict[tuple[str, tuple[int, int, int], str], np.ndarray] = {}
+        self.mask_cache: dict[tuple[str, str], object] = {}
+        self.color_distance_cache: dict[tuple[str, tuple[int, int, int], str], object] = {}
         self.worker: AiMaskWorker | None = None
 
         self.setting_timer = QTimer(self)
@@ -392,6 +378,9 @@ class MainWindow(QMainWindow):
 
     def load_image(self, path: Path) -> None:
         try:
+            from PIL import Image
+            from boundary_cleaner.processing import image_hash, resized_image_for_preview, sample_corner_color
+
             image = Image.open(path).convert("RGBA")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "열기 실패", f"이미지를 열 수 없습니다.\n{_redact_error(exc)}")
@@ -430,6 +419,8 @@ class MainWindow(QMainWindow):
         if self.current_image is None or self.result_image is None:
             self.statusBar().showMessage("저장할 결과가 없습니다")
             return
+        from boundary_cleaner.processing import save_rgba_png, suggest_output_path
+
         default_path = suggest_output_path(self.current_path) if self.current_path else Path("transparent.png")
         filename, _ = QFileDialog.getSaveFileName(
             self,
@@ -520,6 +511,8 @@ class MainWindow(QMainWindow):
     def process_color_mode(self) -> None:
         if self.preview_image is None or self.current_hash is None:
             return
+        from boundary_cleaner.processing import color_mask_from_distance
+
         distance = self.preview_color_distance()
         self.preview_base_mask = color_mask_from_distance(distance, self.color_settings())
         self.base_mask = None
@@ -552,6 +545,8 @@ class MainWindow(QMainWindow):
     def on_ai_succeeded(self, mask: object) -> None:
         if self.current_hash is None:
             return
+        import numpy as np
+
         typed_mask = np.asarray(mask, dtype=np.uint8)
         self.mask_cache[self.current_cache_key()] = typed_mask
         self.base_mask = typed_mask
@@ -574,6 +569,8 @@ class MainWindow(QMainWindow):
     def apply_mask_preview(self, spill_background: tuple[int, int, int] | None = None) -> None:
         if self.preview_image is None:
             return
+        from boundary_cleaner.processing import apply_mask_to_image
+
         preview_mask = self.preview_base_mask
         if preview_mask is None and self.base_mask is not None:
             preview_mask = self.mask_for_preview(self.base_mask)
@@ -592,6 +589,8 @@ class MainWindow(QMainWindow):
     def render_full_result(self) -> Image.Image:
         if self.current_image is None:
             raise RuntimeError("No image is loaded.")
+        from boundary_cleaner.processing import apply_mask_to_image, compute_color_mask
+
         if self.is_color_mode():
             full_mask = compute_color_mask(self.current_image, self.selected_color, self.color_settings())
             spill_background = self.selected_color
@@ -610,14 +609,18 @@ class MainWindow(QMainWindow):
     def preview_color_distance(self) -> np.ndarray:
         if self.preview_image is None or self.current_hash is None:
             raise RuntimeError("No preview image is loaded.")
+        from boundary_cleaner.processing import compute_color_distance
+
         key = (self.current_hash, self.selected_color, "preview")
         if key not in self.color_distance_cache:
             self.color_distance_cache[key] = compute_color_distance(self.preview_image, self.selected_color)
         return self.color_distance_cache[key]
 
-    def mask_for_preview(self, mask: np.ndarray) -> np.ndarray:
+    def mask_for_preview(self, mask):
         if self.preview_image is None:
             return mask.copy()
+        from boundary_cleaner.processing import resize_mask
+
         return resize_mask(mask, self.preview_image.size)
 
     def current_cache_key(self) -> tuple[str, str]:
@@ -627,12 +630,16 @@ class MainWindow(QMainWindow):
         return self.mode_combo.currentIndex() == 1
 
     def color_settings(self) -> ColorRemovalSettings:
+        from boundary_cleaner.processing import ColorRemovalSettings
+
         return ColorRemovalSettings(
             tolerance=self.tolerance_slider.value(),
             softness=self.softness_slider.value(),
         )
 
     def edge_settings(self) -> EdgeSettings:
+        from boundary_cleaner.processing import EdgeSettings
+
         return EdgeSettings(
             threshold=self.threshold_slider.value(),
             feather=self.feather_slider.value(),
@@ -843,7 +850,7 @@ class MainWindow(QMainWindow):
             if not url.isLocalFile():
                 continue
             path = Path(url.toLocalFile())
-            if path.is_file() and is_supported_image(path):
+            if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
                 return path
         return None
 
@@ -957,7 +964,6 @@ def _set_windows_app_id() -> None:
 
 
 def main() -> int:
-    configure_model_home()
     _set_windows_app_id()
     app = QApplication(sys.argv)
     icon_path = _resource_path("assets/app_icon.ico")
@@ -969,7 +975,7 @@ def main() -> int:
 
     if len(sys.argv) > 1:
         path = Path(sys.argv[1])
-        if path.is_file() and is_supported_image(path):
+        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
             window.load_image(path)
 
     return app.exec()

@@ -3,9 +3,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
-
 
 AI_MODELS = ("silueta", "u2net", "isnet-general-use", "isnet-anime")
 
@@ -22,11 +19,13 @@ def configure_model_home() -> Path:
     return model_dir
 
 
-def infer_ai_mask(image: Image.Image, model_name: str) -> np.ndarray:
+def infer_ai_mask(image, model_name: str):
     if model_name not in AI_MODELS:
         raise ValueError(f"Unsupported AI model: {model_name}")
 
     configure_model_home()
+    import numpy as np
+    from PIL import Image
     from rembg import new_session, remove
 
     session = new_session(model_name)
