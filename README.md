@@ -21,10 +21,22 @@ Boundary Cleaner는 Windows에서 혼자 가볍게 쓰기 위한 배경 투명�
 
 ## 빠른 실행
 
-빌드된 실행 파일:
+Python v1 빌드 실행 파일:
 
 ```powershell
 D:\#Programming\bg-boundary-cleaner\dist\BoundaryCleaner.exe
+```
+
+Rust/Tauri v2 브랜치에서 직접 빌드한 실행 파일:
+
+```powershell
+D:\#Programming\bg-boundary-cleaner\src-tauri\target\release\boundary-cleaner.exe
+```
+
+v2 설치 파일은 빌드 후 아래 폴더에 만들어집니다.
+
+```powershell
+D:\#Programming\bg-boundary-cleaner\src-tauri\target\release\bundle
 ```
 
 처음 실행 후 AI 배경 제거를 사용할 때는 모델 파일을 다운로드해야 하므로 인터넷 연결이 필요합니다. 한 번 받은 모델은 로컬에 캐시되고, 이후에는 같은 모델을 오프라인으로 사용할 수 있습니다.
@@ -98,7 +110,12 @@ AI 처리는 `onnxruntime` CPU 모드로 실행됩니다. 큰 이미지는 시�
 
 ## 개발 환경
 
-필요한 런타임:
+이 저장소에는 두 구현이 있습니다.
+
+- `main`: Python 3.13 + PySide6 기반 v1입니다.
+- `v2-rust-native`: Rust + Tauri 기반 v2입니다. Python 런타임을 빼서 첫 실행과 배포 크기를 줄이는 방향입니다.
+
+### Python v1
 
 - Windows x64
 - Python 3.13
@@ -122,9 +139,55 @@ uv run boundary-cleaner
 uv run --no-sync pytest
 ```
 
+### Rust/Tauri v2
+
+필요한 런타임:
+
+- Windows x64
+- Rust toolchain
+- Node.js 22 이상
+- npm
+
+의존성 설치:
+
+```powershell
+npm install
+```
+
+프론트엔드와 Rust 타입 체크:
+
+```powershell
+npm run check
+```
+
+Rust 단위 테스트:
+
+```powershell
+cd src-tauri
+cargo test
+```
+
+개발 모드 실행:
+
+```powershell
+npm run tauri:dev
+```
+
+릴리스 빌드:
+
+```powershell
+npm run tauri:build
+```
+
+또는 PowerShell 스크립트:
+
+```powershell
+.\scripts\build-v2.ps1
+```
+
 ## EXE 빌드
 
-단일 파일 EXE:
+### Python v1 단일 파일 EXE
 
 ```powershell
 .\scripts\build.ps1
@@ -154,6 +217,30 @@ dist\BoundaryCleanerFolder\BoundaryCleaner.exe
 
 앱은 시작 속도와 빌드 크기를 줄이기 위해 `rembg`와 OpenCV를 직접 번들하지 않습니다. AI 모델은 `onnxruntime`으로 직접 실행하고, 단색 제거와 경계 보정은 Pillow/NumPy 기반으로 처리합니다.
 
+### Rust/Tauri v2 빌드
+
+```powershell
+npm run tauri:build
+```
+
+빌드 결과 예시:
+
+```powershell
+src-tauri\target\release\boundary-cleaner.exe
+src-tauri\target\release\bundle\msi\Boundary Cleaner_0.2.0_x64_en-US.msi
+src-tauri\target\release\bundle\nsis\Boundary Cleaner_0.2.0_x64-setup.exe
+```
+
+v2는 UI를 Tauri/WebView2로 띄우고, 단색 제거와 경계 보정은 Rust에서 직접 처리합니다. AI는 Python/rembg를 거치지 않고 ONNX Runtime을 Rust에서 직접 호출합니다. 모델 파일은 v1과 동일하게 EXE에 포함하지 않고 첫 사용 시 `%LOCALAPPDATA%\BoundaryCleaner\models`에 캐시합니다.
+
+현재 v2 빌드 확인값:
+
+- 앱 실행 파일: 약 24 MB
+- NSIS 설치 파일: 약 6 MB
+- MSI 설치 파일: 약 18 MB
+
+빌드 출력 크기는 Rust/ONNX Runtime 버전과 Tauri 번들러 설정에 따라 달라질 수 있습니다.
+
 ## 보안 및 개인정보
 
 - 이미지는 외부 API로 업로드하지 않습니다.
@@ -162,27 +249,37 @@ dist\BoundaryCleanerFolder\BoundaryCleaner.exe
 - 다운로드된 모델은 `%LOCALAPPDATA%\BoundaryCleaner\models`에 저장됩니다.
 - 저장 시 원본 이미지는 덮어쓰지 않고 새 PNG 파일을 만듭니다.
 - API 키, 토큰, 비밀번호, 계정 정보는 프로젝트에 포함하지 않습니다.
-- `.venv`, `dist`, `build`, 캐시 폴더, 로컬 모델 파일은 Git 커밋 대상에서 제외합니다.
+- `.venv`, `node_modules`, `dist`, `dist-v2`, `build`, `src-tauri/target`, 캐시 폴더, 로컬 모델 파일은 Git 커밋 대상에서 제외합니다.
 
 ## 프로젝트 구조
 
 ```text
 src/boundary_cleaner/
   app.py          PySide6 GUI
-  ai.py           rembg 기반 AI 마스크 생성
+  ai.py           ONNX Runtime 기반 AI 마스크 생성
   processing.py   단색 제거, 경계 보정, PNG 저장 로직
   qt_images.py    Pillow 이미지를 Qt 이미지로 변환
+frontend/
+  main.ts         Tauri v2 UI
+  styles.css      Tauri v2 스타일
+src-tauri/
+  src/main.rs     Tauri 명령과 캐시 관리
+  src/image_ops.rs Rust 단색 제거/경계 보정
+  src/ai.rs       Rust ONNX Runtime AI 추론
+  tauri.conf.json Tauri 앱 설정
 tests/
   test_processing.py
 scripts/
   build.ps1
   build-fast.ps1
+  build-v2.ps1
   make_icon.py
 assets/
   app_icon.ico
   app_icon.png
 BoundaryCleaner.spec
 pyproject.toml
+package.json
 ```
 
 ## 문제 해결

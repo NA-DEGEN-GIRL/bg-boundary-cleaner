@@ -1,0 +1,31 @@
+[package]
+name = "boundary-cleaner"
+version = "0.2.0"
+description = "Native Rust/Tauri background boundary cleaner"
+authors = ["NA-DEGEN-GIRL"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.88"
+
+[build-dependencies]
+tauri-build = { version = "2.6.2", features = [] }
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp"] }
+md-5 = "0.10"
+ndarray = "0.17"
+ort = { version = "2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native", "api-24"] }
+rayon = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+tauri = { version = "2.11.2", features = [] }
+tauri-plugin-dialog = "2.4.1"
+ureq = { version = "3.3", default-features = false, features = ["native-tls", "gzip"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+panic = "abort"
+strip = true

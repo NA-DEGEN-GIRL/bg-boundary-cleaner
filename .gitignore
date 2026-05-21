@@ -15,7 +15,12 @@ env/
 # Build outputs
 build/
 dist/
+dist-v2/
+src-tauri/target/
 *.spec.bak
+
+# JavaScript dependencies
+node_modules/
 
 # Local model/data caches
 models/
