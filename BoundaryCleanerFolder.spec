@@ -9,13 +9,15 @@ hiddenimports = [
     "PySide6.QtCore",
     "PySide6.QtGui",
     "PySide6.QtWidgets",
+    "numpy",
+    "onnxruntime",
+    "onnxruntime.capi.onnxruntime_pybind11_state",
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageFilter",
 ]
 
-for package in ("rembg", "onnxruntime", "cv2", "numpy", "PIL"):
-    try:
-        hiddenimports += collect_submodules(package)
-    except Exception:
-        pass
+for package in ("onnxruntime", "numpy", "PIL"):
     try:
         datas += collect_data_files(package)
     except Exception:
@@ -39,7 +41,13 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        "onnxruntime.quantization",
+        "numpy.f2py",
+        "numpy.random._examples",
+        "PIL.ImageQt",
+        "tkinter",
+    ],
     noarchive=False,
     optimize=0,
 )

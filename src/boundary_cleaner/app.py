@@ -964,6 +964,9 @@ def _set_windows_app_id() -> None:
 
 
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
+
     _set_windows_app_id()
     app = QApplication(sys.argv)
     icon_path = _resource_path("assets/app_icon.ico")
@@ -979,3 +982,25 @@ def main() -> int:
             window.load_image(path)
 
     return app.exec()
+
+
+def _self_test() -> int:
+    try:
+        import traceback
+
+        import numpy as np
+        import onnxruntime  # noqa: F401
+        from PIL import Image
+
+        from boundary_cleaner.processing import ColorRemovalSettings, compute_color_mask, resize_mask
+
+        image = Image.new("RGB", (8, 8), "white")
+        mask = compute_color_mask(image, (255, 255, 255), ColorRemovalSettings())
+        resized = resize_mask(mask, (4, 4))
+        if resized.shape != (4, 4) or not np.all(resized == 0):
+            return 1
+    except Exception:
+        log_path = Path(sys.executable).with_name("self-test-error.log")
+        log_path.write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
+    return 0

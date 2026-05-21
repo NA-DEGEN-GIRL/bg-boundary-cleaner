@@ -4,9 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 
 SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
@@ -55,11 +54,9 @@ def compute_color_distance(
     image: Image.Image,
     selected_rgb: tuple[int, int, int],
 ) -> np.ndarray:
-    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
-    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
-
-    sample = np.array([[selected_rgb]], dtype=np.uint8)
-    selected_lab = cv2.cvtColor(sample, cv2.COLOR_RGB2LAB).astype(np.float32)[0, 0]
+    rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
+    lab = rgb_to_lab_like_opencv(rgb)
+    selected_lab = rgb_to_lab_like_opencv(np.array([[selected_rgb]], dtype=np.float32))[0, 0]
     return np.linalg.norm(lab - selected_lab, axis=2)
 
 
@@ -89,24 +86,27 @@ def apply_edge_settings(mask: np.ndarray, settings: EdgeSettings) -> np.ndarray:
     cleanup = int(np.clip(settings.cleanup, 0, 12))
     if cleanup > 0:
         kernel_size = _odd_kernel(cleanup * 2 + 1)
-        alpha = cv2.medianBlur(alpha, kernel_size)
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-        alpha = cv2.morphologyEx(alpha, cv2.MORPH_CLOSE, kernel)
+        image = Image.fromarray(alpha, mode="L")
+        image = image.filter(ImageFilter.MedianFilter(kernel_size))
+        image = image.filter(ImageFilter.MaxFilter(kernel_size))
+        image = image.filter(ImageFilter.MinFilter(kernel_size))
+        alpha = np.asarray(image, dtype=np.uint8)
 
     amount = int(np.clip(settings.expand_contract, -40, 40))
     if amount != 0:
         radius = abs(amount)
         kernel_size = max(3, _odd_kernel(radius * 2 + 1))
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+        image = Image.fromarray(alpha, mode="L")
         if amount > 0:
-            alpha = cv2.dilate(alpha, kernel, iterations=1)
+            image = image.filter(ImageFilter.MaxFilter(kernel_size))
         else:
-            alpha = cv2.erode(alpha, kernel, iterations=1)
+            image = image.filter(ImageFilter.MinFilter(kernel_size))
+        alpha = np.asarray(image, dtype=np.uint8)
 
     feather = int(np.clip(settings.feather, 0, 50))
     if feather > 0:
-        kernel_size = _odd_kernel(feather * 2 + 1)
-        alpha = cv2.GaussianBlur(alpha, (kernel_size, kernel_size), sigmaX=0)
+        image = Image.fromarray(alpha, mode="L").filter(ImageFilter.GaussianBlur(radius=feather))
+        alpha = np.asarray(image, dtype=np.uint8)
 
     return alpha.astype(np.uint8)
 
@@ -190,11 +190,42 @@ def resized_image_for_preview(image: Image.Image, max_dimension: int) -> tuple[I
     return image.resize(size, Image.Resampling.LANCZOS), scale
 
 
-def resize_mask(mask: np.ndarray, size: tuple[int, int], interpolation: int = cv2.INTER_AREA) -> np.ndarray:
+def resize_mask(mask: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     width, height = size
     if mask.shape == (height, width):
         return mask.copy()
-    return cv2.resize(mask, (width, height), interpolation=interpolation).astype(np.uint8)
+    image = Image.fromarray(mask.astype(np.uint8), mode="L")
+    return np.asarray(image.resize((width, height), Image.Resampling.BILINEAR), dtype=np.uint8)
+
+
+def rgb_to_lab_like_opencv(rgb: np.ndarray) -> np.ndarray:
+    rgb_normalized = rgb / 255.0
+    linear = np.where(
+        rgb_normalized > 0.04045,
+        ((rgb_normalized + 0.055) / 1.055) ** 2.4,
+        rgb_normalized / 12.92,
+    )
+
+    matrix = np.array(
+        [
+            [0.4124564, 0.3575761, 0.1804375],
+            [0.2126729, 0.7151522, 0.0721750],
+            [0.0193339, 0.1191920, 0.9503041],
+        ],
+        dtype=np.float32,
+    )
+    xyz = linear @ matrix.T
+    white = np.array([0.95047, 1.0, 1.08883], dtype=np.float32)
+    xyz_scaled = xyz / white
+    epsilon = 216 / 24389
+    kappa = 24389 / 27
+    f = np.where(xyz_scaled > epsilon, np.cbrt(xyz_scaled), (kappa * xyz_scaled + 16) / 116)
+
+    lab = np.empty_like(xyz, dtype=np.float32)
+    lab[..., 0] = (116 * f[..., 1] - 16) * 255.0 / 100.0
+    lab[..., 1] = 500 * (f[..., 0] - f[..., 1]) + 128.0
+    lab[..., 2] = 200 * (f[..., 1] - f[..., 2]) + 128.0
+    return lab
 
 
 def sample_corner_color(image: Image.Image) -> tuple[int, int, int]:
